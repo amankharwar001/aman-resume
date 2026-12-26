@@ -12,6 +12,7 @@ import { createRain } from "./rain";
 import { mergeStill } from "./merge";
 import { scene as shared } from "./scene";
 import { pins } from "@/data/pins";
+import { lensMaterials, warm } from "./warm";
 
 type Vec = [number, number, number];
 type Station = {
@@ -80,6 +81,8 @@ const follow = (t: number, part: 1 | 2, out: T.Vector3) => {
   return out.fromArray([0, 1, 2].map((k) => (2 * u3 - 3 * u2 + 1) * p[k] + (u3 - 2 * u2 + u) * w * m[k] + (3 * u2 - 2 * u3) * q[k] + (u3 - u2) * w * n[k]));
 };
 const CONTACT: [Vec, Vec] = [[-13.5, 1.7, 27], [0, 6.9, 0]];
+/** The only floor in view at this moment, or -1 when several are: outside, and in the lift with its open shaft. */
+const floorAt = (t: number) => (t > 0.5 && t < 2.36 ? 2 : t > 2.87 && t < 3.25 ? 1 : t > 3.74 && t < 5.02 ? 0 : -1);
 /** Lets the page react to scrolling and clicks between two heavy steps. */
 const breath = () => new Promise((done) => setTimeout(done));
 const smooth = (a: number, b: number, x: number) => T.MathUtils.smoothstep(x, a, b);
@@ -99,6 +102,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   renderer.toneMapping = T.NoToneMapping;
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
+  let gone = false;
   const manager = new T.LoadingManager();
   manager.onProgress = (_, done, total) => events.progress(done / Math.max(total, 26));
   const scene = new T.Scene();
@@ -121,6 +125,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   hdr.mapping = T.EquirectangularReflectionMapping;
   const outside = pmrem.fromEquirectangular(hdr).texture;
   scene.environment = outside;
+  await breath();
   scene.environmentRotation.y = TURN;
   photo.colorSpace = T.SRGBColorSpace;
   photo.anisotropy = anisotropy;
@@ -158,6 +163,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   const wet = small ? null : createWetGround(-0.135);
   if (wet) { wet.visible = false; scene.add(wet); }
 
+  await breath();
   const lines = traceLines(house.root); // needs the parts while they are still separate
 
   /* ---------- each room lights and reflects itself ---------- */
@@ -168,11 +174,12 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   const rooms: T.Texture[] = [];
   house.materials.forEach((set, i) => set.forEach((m) => { m.envMap = outside; m.envMapRotation.y = TURN; m.envMapIntensity = i === 3 ? 1 : 0.12; }));
   house.root.updateMatrixWorld(true);
+  await breath();
   // compile in the background first: without this the page freezes for seconds on a first visit
   makeCuttable(house.root);
-  renderer.setRenderTarget(probe);
-  await Promise.all([renderer.compileAsync(scene, camera), renderer.compileAsync(earth.scene, camera)]);
-  renderer.setRenderTarget(null);
+  const stopped = () => signal.aborted || gone;
+  await warm(renderer, scene, camera, scene, probe, stopped);
+  await warm(renderer, earth.scene, camera, earth.scene, probe, stopped);
   if (signal.aborted) { renderer.dispose(); return () => {}; }
   const centres: Vec[] = [[0, 1.5, 0.3], [0, H + 1.7, 0.4], [0.2, 2 * H + 1.7, 0.2]];
   for (let bounce = 0; bounce < 2; bounce++) {
@@ -194,8 +201,8 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   const { rain, uniforms: drops } = createRain(small ? 1800 : 5000);
   scene.add(blueprint.root, rain);
 
-  /* ---------- lens ---------- */
-  const composer = new EffectComposer(renderer, { frameBufferType: T.HalfFloatType, multisampling: small ? 2 : 4 });
+
+  const composer = new EffectComposer(renderer, { frameBufferType: T.HalfFloatType, multisampling: 2 });
   const render = new RenderPass(scene, camera);
   composer.addPass(render);
   const ao = new N8AOPostPass(scene, camera, 1, 1);
@@ -213,8 +220,9 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   /* ---------- scroll ---------- */
   const marks = [...document.querySelectorAll<HTMLElement>("[data-station]")];
   const track = document.querySelector<HTMLElement>("#world")!;
-  const sharp = Math.min(devicePixelRatio, small ? 1.4 : 1.5);
-  let ratio = sharp;
+  // The cost of a frame follows the number of pixels, so large screens share a fixed budget of them.
+  const best = () => Math.min(devicePixelRatio, small ? 1.4 : 1.5, Math.max(0.75, Math.sqrt((small ? 0.8e6 : 1.35e6) / (vw * vh))));
+  let ratio = 1, softer = 0;
   let centers: number[] = [], lastTop = 0, endBottom = 0, vh = 1, vw = 1;
   const resize = () => {
     renderer.setPixelRatio(ratio);
@@ -230,6 +238,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     endBottom = track.getBoundingClientRect().bottom + scrollY;
     if (w === vw && h === vh) return;
     vw = w; vh = h;
+    ratio = Math.max(0.6, best() - softer);
     resize();
   };
   const readScroll = () => {
@@ -244,6 +253,11 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   /* ---------- people: they arrive a moment after the building, so the first view is not held up ---------- */
   let team: Awaited<ReturnType<typeof createTeam>> | undefined;
   house.lamps.forEach((l) => { l.shadow.autoUpdate = false; });
+  const prepared = new Set<number>();
+  let alone = -1;
+  // joined parts hang on the building itself, so they are found by the floor their material belongs to
+  const floors = [0, 1, 2].map((n) => [house.levels[n], ...house.root.children.filter((o) => o instanceof T.Mesh && house.materials[n].has(o.material as T.MeshStandardMaterial))]);
+  const only = (floor: number) => { alone = floor; floors.forEach((parts, n) => parts.forEach((o) => { o.visible = floor < 0 || n === floor; })); };
   const invite = async () => {
     const people = await createTeam(house, rooms, outside, new T.LoadingManager());
     if (signal.aborted || gone) return;
@@ -251,21 +265,24 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     people.tick(0, 0, 0);
     people.root.visible = false;
     scene.add(people.root);
-    renderer.setRenderTarget(composer.inputBuffer);
-    const compiled = renderer.compileAsync(scene, camera);
-    renderer.setRenderTarget(null);
-    await compiled;
+    await warm(renderer, people.root, camera, scene, composer.inputBuffer, stopped);
     if (signal.aborted || gone) return;
     people.root.visible = true;
     team = people;
     house.lamps.forEach((l) => { l.shadow.needsUpdate = true; });
     renderer.shadowMap.needsUpdate = true;
+    // Every lamp costs time on every pixel, so indoors the other floors are left out. Fewer lamps means other
+    // shaders; they are prepared here, one floor at a time, so that nothing stalls on the way in.
+    for (const floor of [2, 1, 0]) {
+      await warm(renderer, scene, camera, scene, composer.inputBuffer, stopped, (work) => { const now = alone; only(floor); work(); only(now); });
+      if (stopped()) return;
+      prepared.add(floor);
+    }
   };
 
   /* ---------- frames ---------- */
   const a = new T.Vector3(), b = new T.Vector3(), mid = new T.Vector3(), look = new T.Vector3(), up = new T.Vector3(0, 1, 0);
   let t = 0, clock = 0, before = 0, shown = -1, wasHidden = true, frame = 0, ready = false, slow = 0, inSpace = false, aoParked = false, wetOff = false;
-  let gone = false;
   let pace = 16, firstPace = 0, steps = 0, held = false;
   let light = 1, storm = 0, rebuilds = shared.rebuilds, started = false, frames = 0, since = 0;
   const labels = [...document.querySelectorAll<HTMLElement>("[data-pin]")];
@@ -283,18 +300,18 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     // every page near 30 frames a second; there a softer picture gains nothing, so the sharp one comes back.
     if (ready && !wasHidden && gap < 400) {
       pace = mix(pace, gap, 0.05);
-      slow = gap > (held ? 48 : 26) ? slow + 1 : Math.max(0, slow - 0.5);
-      if (slow > 45) {
+      slow = gap > (held ? 48 : 26) ? slow + 1 : Math.max(0, slow - 0.25);
+      if (slow > 30) {
         slow = 0;
         if (!steps) firstPace = pace;
         if (!held && steps === 3 && firstPace < 38 && pace > firstPace * 0.9) {
-          held = true; wetOff = false; ratio = sharp; resize();
-          composer.multisampling = small ? 2 : 4;
+          held = true; wetOff = false; softer = 0; ratio = best(); resize();
+          composer.multisampling = 2;
           if (!small) { if (inSpace) aoParked = true; else ao.enabled = true; }
         } else {
           steps++;
           if (wet && !wetOff) wetOff = true;
-          else if (ratio > 0.8) { ratio = Math.max(0.8, ratio - 0.2); resize(); }
+          else if (ratio > 0.7) { softer += 0.15; ratio = Math.max(0.7, ratio - 0.15); resize(); }
           else if (ao.enabled) ao.enabled = false;
           else if (composer.multisampling) composer.multisampling = 0;
         }
@@ -397,7 +414,12 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     });
     if (!space) house.tick(clock);
 
-    if (wet) wet.visible = !wetOff && !space && (t < 0.8 || t > SPACE + 0.5);
+    const floor = floorAt(t);
+    if (!prepared.has(floor)) { if (alone !== -1) only(-1); } else if (floor !== alone) only(floor);
+    if (wet) {
+      wet.visible = !wetOff && !space && (t < 0.8 || t > SPACE + 0.5);
+      wet.userData.hold = frames % 2 === 1;
+    }
     composer.render(dt);
     shared.drawn.triangles = renderer.info.render.triangles;
     shared.drawn.calls = renderer.info.render.calls;
@@ -420,13 +442,17 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   observer.observe(host);
   addEventListener("pointermove", point, { passive: true });
   measure();
-  renderer.setRenderTarget(composer.inputBuffer);
-  await renderer.compileAsync(scene, camera);
-  renderer.setRenderTarget(null);
+  await warm(renderer, scene, camera, scene, composer.inputBuffer, stopped);
+  await warm(renderer, earth.scene, camera, earth.scene, composer.inputBuffer, stopped);
+  const lens = new T.Scene();
+  const sheet = new T.PlaneGeometry();
+  sheet.deleteAttribute("normal"); // like the sheets the effects are drawn on
+  for (const m of lensMaterials(composer.passes)) lens.add(new T.Mesh(sheet, m));
+  await warm(renderer, lens, camera, lens, composer.inputBuffer, stopped);
   if (!signal.aborted) frame = requestAnimationFrame(draw);
 
   // for checking picture quality from the console
-  (host as HTMLElement & { quality?: () => object }).quality = () => ({ t, people: !!team, ratio, held, ao: ao.enabled, wet: !!wet && !wetOff, samples: composer.multisampling, cut: blueprint.cut.value, light, storm, ...shared.drawn });
+  (host as HTMLElement & { quality?: () => object }).quality = () => ({ t, alone, floors: prepared.size, people: !!team, ratio, held, ao: ao.enabled, wet: !!wet && !wetOff, samples: composer.multisampling, cut: blueprint.cut.value, light, storm, ...shared.drawn });
 
   invite().catch((error) => console.warn("The people could not be loaded.", error));
 

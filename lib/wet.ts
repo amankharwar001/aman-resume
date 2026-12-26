@@ -38,5 +38,13 @@ export function createWetGround(y: number) {
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = y;
   ground.renderOrder = 3;
+  // the mirror draws the scene again, so the world may hold it for a frame; the blur hides that
+  const mirror = ground.onBeforeRender;
+  let drawn = false;
+  ground.onBeforeRender = (...args) => {
+    if (drawn && ground.userData.hold) return;
+    drawn = true;
+    mirror.apply(ground, args);
+  };
   return ground;
 }

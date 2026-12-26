@@ -19,6 +19,9 @@ const floorY = (level: number) => level * H + 0.15;
 
 type Paint = T.MeshStandardMaterialParameters;
 
+/** Lets the page react to scrolling between two heavy steps. */
+const breath = () => new Promise((done) => setTimeout(done));
+
 export async function createBuilding(manager: T.LoadingManager, anisotropy: number) {
   const root = new T.Group();
   const levels = [0, 1, 2, 3].map((i) => {
@@ -115,6 +118,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
     return t;
   };
 
+  await breath();
   /* ---------- shell ---------- */
   const facade = mat(3, { ...limestone, color: new T.Color(1.42, 1.4, 1.08), metalness: 0 });
   const oak = mat(2, { ...planks, color: "#b3b0ae" });
@@ -164,6 +168,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
     doors.push({ left: pane(2, D / 2 - 0.16), right: pane(3, D / 2 - 0.16) });
   }
 
+  await breath();
   /* ---------- interface: a working desk ---------- */
   const ui = levels[2];
   const wood = mat(2, { ...walnut, color: "#b9b2ae" });
@@ -235,6 +240,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
   tube(ui, 0.035, 0.002, mat(2, { color: "#1b0d06", roughness: 0.08 }), -0.66, 0.843, -1.3);
   soft(ui, 0.21, 0.018, 0.29, 0.004, kit[2].plastic, 0.62, 0.772, -1.24).rotation.y = -0.2;
 
+  await breath();
   /* ---------- more desks, office chairs and the lift ---------- */
   const deployScreen = drawn(1920, 1080, (c) => {
     c.fillStyle = "#0d1117"; c.fillRect(0, 0, 1920, 1080);
@@ -336,6 +342,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
   mesh(ui, new T.PlaneGeometry(0.88, 1.18), mat(2, { map: plan, roughness: 0.6 }), 2.75, 1.75, -3.04);
   for (const z of [-1.9, 0.6]) block(ui, 5.5, 0.03, 0.04, glow("#ffd9ae", 5), 0, 3.06, z).castShadow = false;
 
+  await breath();
   /* ---------- server: an aisle of racks ---------- */
   const server = levels[1];
   const bay = mat(1, { color: "#26292d", metalness: 0.85, roughness: 0.38 });
@@ -405,6 +412,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
   const rungs = Array.from({ length: 20 }, (_, i) => at(0, 2.69, -2.9 + i * 0.3));
   many(server, new T.BoxGeometry(1, 0.02, 0.03), kit[1].steel, rungs);
 
+  await breath();
   /* ---------- data: two opened drives on a bench ---------- */
   const data = levels[0];
   const cast = mat(0, { color: "#777b80", metalness: 0.95, roughness: 0.46 });
@@ -507,6 +515,7 @@ export async function createBuilding(manager: T.LoadingManager, anisotropy: numb
   // large soft panels: what the platters mirror
   for (const [x, z, color, power] of [[-1.9, -1.9, "#dfeaff", 2.4], [0, -1.9, "#dfeaff", 2.4], [1.9, -1.9, "#dfeaff", 2.4], [0, 1.9, "#ffe6c9", 2]] as const) block(data, 1.35, 0.03, 1.5, glow(color, power), x, 3.05, z).castShadow = false;
 
+  await breath();
   /* ---------- lights ---------- */
   const lamp = (level: number, color: string, power: number, x: number, y: number, z: number, tx: number, ty: number, tz: number, angle: number) => {
     const l = new T.SpotLight(color, power, 12, angle, 0.7, 1.6);
