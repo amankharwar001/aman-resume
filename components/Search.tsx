@@ -26,12 +26,13 @@ export default function Search() {
   const dialog = useRef<HTMLDialogElement>(null), list = useRef<HTMLUListElement>(null);
   const [text, setText] = useState("");
   const [at, setAt] = useState(0);
+  const [live, setLive] = useState(true); // phones only have the film, so nothing there can change the scene
   const found = useMemo(() => {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    return items.filter((i) => words.every((w) => `${i.name} ${i.detail} ${i.words ?? ""} ${i.group}`.toLowerCase().includes(w)));
-  }, [text]);
+    return items.filter((i) => (live || i.group !== "3D scene") && words.every((w) => `${i.name} ${i.detail} ${i.words ?? ""} ${i.group}`.toLowerCase().includes(w)));
+  }, [text, live]);
 
-  const open = () => { setText(""); setAt(0); if (!dialog.current?.open) dialog.current?.showModal(); };
+  const open = () => { setLive(innerWidth >= 900); setText(""); setAt(0); if (!dialog.current?.open) dialog.current?.showModal(); };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {

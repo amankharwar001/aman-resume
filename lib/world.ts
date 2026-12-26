@@ -10,7 +10,8 @@ import { createWetGround } from "./wet";
 import { createBlueprint, makeCuttable, traceLines } from "./blueprint";
 import { createRain } from "./rain";
 import { mergeStill } from "./merge";
-import { scene as shared } from "./scene";
+import { built, scene as shared, wantsLive } from "./scene";
+import { createScroll, LAST, SPACE } from "./scroll";
 import { pins } from "@/data/pins";
 import { lensMaterials, warm } from "./warm";
 
@@ -31,7 +32,6 @@ const STATIONS: Station[] = [
   { day: 1, span: 0.3, up: 0.12 }, // Earth, in its own scene
   { span: 0.3, day: 0.22, up: 0.26 },
 ];
-const LAST = STATIONS.length - 1, SPACE = 6;
 // Where the camera is while Aman works his way down through the building: scroll position, camera, target.
 // lib/team.ts says what he does at each of these moments.
 const F = [0.15, H + 0.15, 2 * H + 0.15];
@@ -81,6 +81,8 @@ const follow = (t: number, part: 1 | 2, out: T.Vector3) => {
   return out.fromArray([0, 1, 2].map((k) => (2 * u3 - 3 * u2 + 1) * p[k] + (u3 - 2 * u2 + u) * w * m[k] + (3 * u2 - 2 * u3) * q[k] + (u3 - u2) * w * n[k]));
 };
 const CONTACT: [Vec, Vec] = [[-13.5, 1.7, 27], [0, 6.9, 0]];
+/** Set only while tools/film.mjs draws the film: the scene then stands still until it is asked for a moment. */
+const FILM = !!process.env.NEXT_PUBLIC_FILM;
 /** The only floor in view at this moment, or -1 when several are: outside, and in the lift with its open shaft. */
 const floorAt = (t: number) => (t > 0.5 && t < 2.36 ? 2 : t > 2.87 && t < 3.25 ? 1 : t > 3.74 && t < 5.02 ? 0 : -1);
 /** Lets the page react to scrolling and clicks between two heavy steps. */
@@ -88,11 +90,11 @@ const breath = () => new Promise((done) => setTimeout(done));
 const smooth = (a: number, b: number, x: number) => T.MathUtils.smoothstep(x, a, b);
 const mix = T.MathUtils.lerp;
 
-export type WorldEvents = { station: (i: number) => void; progress: (share: number) => void };
+export type WorldEvents = { progress: (share: number) => void };
 
 /** Builds the scene, ties it to the [data-station] elements and returns a cleanup function. */
 export async function createWorld(host: HTMLElement, events: WorldEvents, signal: AbortSignal) {
-  const small = innerWidth < 900;
+  const small = !FILM && innerWidth < 900;
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const renderer = new T.WebGLRenderer({ antialias: false, stencil: false, powerPreference: "high-performance" });
   renderer.shadowMap.enabled = true;
@@ -202,7 +204,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   scene.add(blueprint.root, rain);
 
 
-  const composer = new EffectComposer(renderer, { frameBufferType: T.HalfFloatType, multisampling: 2 });
+  const composer = new EffectComposer(renderer, { frameBufferType: T.HalfFloatType, multisampling: FILM ? 4 : 2 });
   const render = new RenderPass(scene, camera);
   composer.addPass(render);
   const ao = new N8AOPostPass(scene, camera, 1, 1);
@@ -218,34 +220,20 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   host.appendChild(renderer.domElement);
 
   /* ---------- scroll ---------- */
-  const marks = [...document.querySelectorAll<HTMLElement>("[data-station]")];
-  const track = document.querySelector<HTMLElement>("#world")!;
+  const place = createScroll(host);
   // The cost of a frame follows the number of pixels, so large screens share a fixed budget of them.
-  const best = () => Math.min(devicePixelRatio, small ? 1.4 : 1.5, Math.max(0.75, Math.sqrt((small ? 0.8e6 : 1.35e6) / (vw * vh))));
+  const best = () => FILM ? devicePixelRatio : Math.min(devicePixelRatio, small ? 1.4 : 1.5, Math.max(0.75, Math.sqrt((small ? 0.8e6 : 1.35e6) / (vw * vh))));
   let ratio = 1, softer = 0;
-  let centers: number[] = [], lastTop = 0, endBottom = 0, vh = 1, vw = 1;
+  let vh = 1, vw = 1;
   const resize = () => {
     renderer.setPixelRatio(ratio);
     composer.setSize(vw, vh);
   };
   const measure = () => {
-    const w = host.clientWidth, h = host.clientHeight;
-    const page = marks.map((m) => { const r = m.getBoundingClientRect(); return { top: r.top + scrollY, mid: r.top + scrollY + r.height / 2 }; });
-    centers = page.map((p) => p.mid);
-    centers[0] = h / 2;
-    centers[LAST] = Math.min(centers[LAST], document.documentElement.scrollHeight - h / 2);
-    lastTop = page[LAST].top;
-    endBottom = track.getBoundingClientRect().bottom + scrollY;
-    if (w === vw && h === vh) return;
-    vw = w; vh = h;
+    if (!place.measure()) return;
+    ({ vw, vh } = place);
     ratio = Math.max(0.6, best() - softer);
     resize();
-  };
-  const readScroll = () => {
-    if (scrollY > endBottom) return LAST; // only once the journey has left the screen
-    const y = scrollY + vh / 2;
-    for (let i = 0; i < SPACE; i++) if (y < centers[i + 1]) return i + T.MathUtils.clamp((y - centers[i]) / (centers[i + 1] - centers[i]), 0, 1);
-    return SPACE;
   };
   const mouse = new T.Vector2(), eased = new T.Vector2();
   const point = (e: PointerEvent) => { if (e.pointerType === "mouse") mouse.set(e.clientX / vw - 0.5, e.clientY / vh - 0.5); };
@@ -282,23 +270,24 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
 
   /* ---------- frames ---------- */
   const a = new T.Vector3(), b = new T.Vector3(), mid = new T.Vector3(), look = new T.Vector3(), up = new T.Vector3(0, 1, 0);
-  let t = 0, clock = 0, before = 0, shown = -1, wasHidden = true, frame = 0, ready = false, slow = 0, inSpace = false, aoParked = false, wetOff = false;
+  let t = 0, clock = 0, before = 0, wasHidden = true, frame = 0, ready = false, slow = 0, inSpace = false, aoParked = false, wetOff = false;
   let pace = 16, firstPace = 0, steps = 0, held = false;
-  let light = 1, storm = 0, rebuilds = shared.rebuilds, started = false, frames = 0, since = 0;
+  let light = 1, storm = 0, rebuilds = 0, frames = 0, since = 0;
   const labels = [...document.querySelectorAll<HTMLElement>("[data-pin]")];
 
-  const draw = (now: number) => {
-    frame = requestAnimationFrame(draw);
+  const draw = (now: number, film?: { t: number; clock: number }) => {
+    if (!film) frame = requestAnimationFrame((next) => draw(next));
     const gap = now - before;
-    const dt = Math.min(gap / 1000, 0.05);
+    const dt = film ? Math.max(1 / 240, Math.min(Math.abs(film.t - t) * 4, 0.05)) : Math.min(gap / 1000, 0.05);
     before = now;
-    const hidden = scrollY > endBottom && scrollY + vh < lastTop;
-    host.style.visibility = hidden ? "hidden" : "";
-    if (hidden) { if (!wasHidden) labels.forEach((el) => { el.style.visibility = "hidden"; }); wasHidden = true; if (shown !== -1) events.station((shown = -1)); return; }
+    // the film is on show unless the visitor asked for something only the live scene can do
+    const live = !!film || wantsLive();
+    if (!live) { ready = false; host.classList.remove("ready"); }
+    if (!film && (!live || place.hidden())) { wasHidden = true; return; }
 
     // Slower graphics chips get a softer picture instead of a stuttering one. On battery, browsers hold
     // every page near 30 frames a second; there a softer picture gains nothing, so the sharp one comes back.
-    if (ready && !wasHidden && gap < 400) {
+    if (!film && ready && !wasHidden && gap < 400) {
       pace = mix(pace, gap, 0.05);
       slow = gap > (held ? 48 : 26) ? slow + 1 : Math.max(0, slow - 0.25);
       if (slow > 30) {
@@ -318,12 +307,13 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
       }
     }
 
-    const goal = readScroll(), still = calm.matches;
-    if (still) t = Math.round(goal);
+    const goal = place.read(), still = !film && calm.matches;
+    if (film) ({ t, clock } = film);
+    else if (still) t = Math.round(goal);
     else if (wasHidden || Math.abs(goal - t) > 3 || (goal === LAST) !== (t > SPACE)) t = goal;
     else t = T.MathUtils.damp(t, goal, 5, dt);
     wasHidden = false;
-    if (!still) clock += dt;
+    if (!still && !film) clock += dt;
     frames++;
     if (now - since > 1000) {
       if (now - since < 1500) shared.drawn.fps = Math.round((frames * 1000) / (now - since));
@@ -339,14 +329,11 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     if (wet) { const u = (wet.material as T.ShaderMaterial).uniforms; u.time.value = clock % 1000; u.rain.value = still ? 0 : storm; }
 
     // the building turns into its own drawing, then goes up again
-    if (still) { rebuilds = shared.rebuilds; started = true; }
-    else if (!started && ready) { started = true; if (t < 0.2) blueprint.start(); }
+    if (still) rebuilds = shared.rebuilds;
     else if (rebuilds !== shared.rebuilds) { rebuilds = shared.rebuilds; blueprint.start(); }
     if (t > 0.12 && t < SPACE + 0.6) blueprint.finish();
     const draft = blueprint.tick(dt);
-    // the floor menu leaves before the projects slide under it
-    const station = scrollY > endBottom - vh * 0.75 ? LAST : Math.min(Math.round(t), LAST);
-    if (station !== shown) events.station((shown = station));
+    if (shared.building && rebuilds === shared.rebuilds && !blueprint.root.visible) built();
 
     const i = Math.min(Math.floor(t), LAST - 1), f = t - i, k = smooth(0.1, 0.9, f);
     const A = STATIONS[i], B = STATIONS[i + 1];
@@ -361,7 +348,7 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
 
     if (team && !space) {
       const level = team.tick(t, clock, still ? 0 : dt);
-      if (!small && level < 3 && frames % 3 === 0) house.lamps[level].shadow.needsUpdate = renderer.shadowMap.needsUpdate = true;
+      if (!small && level < 3 && (film || frames % 3 === 0)) house.lamps[level].shadow.needsUpdate = renderer.shadowMap.needsUpdate = true;
     }
 
     const aspect = vw / vh, wide = vw >= 900;
@@ -388,11 +375,12 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
       fade = smooth(SPACE - 0.56, SPACE - 0.46, t);
     }
     day *= light;
-    host.style.setProperty("--fade", fade.toFixed(3));
+    shared.drawn.fade = fade;
+    if (!film) host.style.setProperty("--fade", fade.toFixed(3));
 
     if (!still) eased.lerp(mouse, 1 - Math.exp(-3 * dt));
     const inside = t > 0.4 && t < 5.1 ? 0.3 : 1;
-    a.applyAxisAngle(up, (Math.sin(clock * 0.2) * 0.02 - eased.x * 0.2) * inside);
+    a.applyAxisAngle(up, ((film ? 0 : Math.sin(clock * 0.2) * 0.02) - eased.x * 0.2) * inside);
     a.y -= eased.y * a.length() * 0.05 * inside;
     camera.position.copy(look).add(a);
     camera.lookAt(look);
@@ -418,14 +406,15 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
     if (!prepared.has(floor)) { if (alone !== -1) only(-1); } else if (floor !== alone) only(floor);
     if (wet) {
       wet.visible = !wetOff && !space && (t < 0.8 || t > SPACE + 0.5);
-      wet.userData.hold = frames % 2 === 1;
+      wet.userData.hold = !film && frames % 2 === 1;
     }
     composer.render(dt);
     shared.drawn.triangles = renderer.info.render.triangles;
     shared.drawn.calls = renderer.info.render.calls;
     renderer.info.reset();
 
-    if (wide) labels.forEach((el, n) => {
+    if (film) shared.drawn.pins = pins.map((pin) => { a.fromArray(pin.at).project(camera); return [(a.x + 1) / 2, (1 - a.y) / 2, a.z < 1 ? 1 : 0]; });
+    else if (wide) labels.forEach((el, n) => {
       const pin = pins[n], show = pin.station === 0 && vw < 1200 ? 0 : smooth(0.62, 0.92, 1 - Math.abs(t - pin.station)) * smooth(pin.at[1], pin.at[1] + 0.8, blueprint.cut.value);
       if (show > 0.01) a.fromArray(pin.at).project(camera);
       // a label whose point is behind the camera or near the left edge would sit on the text
@@ -449,11 +438,20 @@ export async function createWorld(host: HTMLElement, events: WorldEvents, signal
   sheet.deleteAttribute("normal"); // like the sheets the effects are drawn on
   for (const m of lensMaterials(composer.passes)) lens.add(new T.Mesh(sheet, m));
   await warm(renderer, lens, camera, lens, composer.inputBuffer, stopped);
-  if (!signal.aborted) frame = requestAnimationFrame(draw);
+  if (!signal.aborted && !FILM) frame = requestAnimationFrame((now) => draw(now));
 
   // for checking picture quality from the console
   (host as HTMLElement & { quality?: () => object }).quality = () => ({ t, alone, floors: prepared.size, people: !!team, ratio, held, ao: ao.enabled, wet: !!wet && !wetOff, samples: composer.multisampling, cut: blueprint.cut.value, light, storm, ...shared.drawn });
 
+  if (FILM) {
+    await invite();
+    house.lamps.forEach((l) => { l.shadow.needsUpdate = true; });
+    (host as HTMLElement & { film?: object }).film = (t: number, clock: number) => {
+      draw(performance.now(), { t, clock });
+      return { picture: renderer.domElement.toDataURL("image/jpeg", 0.97), fade: shared.drawn.fade, pins: shared.drawn.pins };
+    };
+    return () => {};
+  }
   invite().catch((error) => console.warn("The people could not be loaded.", error));
 
   return () => {

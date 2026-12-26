@@ -8,7 +8,7 @@ type Lane = { name: string; files: File[] };
 type Result = { lanes: Lane[]; end: number; first?: number; largest?: number; shift?: number; bytes: number; count: number; cached: number };
 
 const kinds: [string, RegExp][] = [
-  ["Styles and font", /\.(css|woff2?)$/], ["Scripts", /\.js$/], ["3D models", /\.(glb|hdr)$/],
+  ["Styles and font", /\.(css|woff2?)$/], ["Scripts", /\.js$/], ["The building, picture by picture", /\.bin$/], ["3D models", /\.(glb|hdr)$/],
   ["3D surfaces", /^\/3d\/.*\.webp$/], ["Pictures", /\.(webp|png|jpe?g|svg|avif)$|^\/_next\/image/],
 ];
 const seconds = (ms?: number) => (ms === undefined ? "Not reported" : `${(ms / 1000).toFixed(2)} s`);

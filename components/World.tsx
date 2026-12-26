@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { pins } from "@/data/pins";
 import { stations } from "@/data/stations";
+import { built, onScene, setLoading, setWeather, wantsLive } from "@/lib/scene";
 
 export default function World() {
   const host = useRef<HTMLDivElement>(null);
@@ -10,29 +11,51 @@ export default function World() {
   const [loaded, setLoaded] = useState(0);
 
   useEffect(() => {
-    const abort = new AbortController();
-    let stop: (() => void) | undefined;
+    const abort = new AbortController(), stops: (() => void)[] = [];
+    const progress = (p: number) => setLoaded((old) => Math.max(old, Math.min(p, 1)));
+
+    // The live scene: heavy, so it only comes when someone asks for night, rain or the construction.
+    let started = false;
+    const live = async () => {
+      if (started || !wantsLive()) return;
+      started = true;
+      setLoading("Loading 3D");
+      try {
+        const { createWorld } = await import("@/lib/world");
+        const stop = await createWorld(host.current!, { progress: (p) => setLoading(`Loading 3D, ${Math.round(p * 90)}%`) }, abort.signal);
+        if (abort.signal.aborted) stop(); else stops.push(stop);
+        setLoading("");
+      } catch (error) {
+        console.warn("The live 3D view is not available here.", error);
+        setWeather("Evening");
+        built();
+        setLoading("3D is not available on this device");
+      }
+    };
+
     (async () => {
       try {
-        // The words, the font and the still picture go first. On a very slow or data-saving connection they are all there is.
+        if (process.env.NEXT_PUBLIC_FILM) { stops.push(await (await import("@/lib/world")).createWorld(host.current!, { progress }, abort.signal)); return; }
+        // On a very slow or data-saving connection the words and the still picture are all there is.
         const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
         if (net?.saveData || /2g/.test(net?.effectiveType ?? "")) throw new Error("Saving data");
-        if (document.readyState !== "complete") await new Promise((go) => addEventListener("load", go, { once: true, signal: abort.signal }));
-        const [{ createWorld }] = await Promise.all([import("@/lib/world"), document.fonts.ready]);
-        if (abort.signal.aborted || !host.current) return;
-        const cleanup = await createWorld(host.current, { station: setAt, progress: (p) => setLoaded((old) => Math.max(old, Math.min(p, 1))) }, abort.signal);
-        if (abort.signal.aborted) cleanup();
-        else stop = cleanup;
-        setLoaded(1);
+        await host.current!.querySelector("img")!.decode().catch(() => {}); // the first picture goes first
+        const { createFilm } = await import("@/lib/film");
+        if (abort.signal.aborted) return;
+        const stop = await createFilm(host.current!, { station: setAt, progress }, abort.signal);
+        if (abort.signal.aborted) { stop(); return; }
+        stops.push(stop, onScene(live));
+        live();
       } catch (error) {
-        console.warn("The 3D view is not available here, showing the still picture.", error);
+        if (abort.signal.aborted) return;
+        console.warn("Showing the still picture.", error);
         document.documentElement.classList.add("no3d");
-        setLoaded(1);
       }
+      setLoaded(1);
     })();
     return () => {
       abort.abort();
-      stop?.();
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -40,7 +63,7 @@ export default function World() {
     <>
       <div className="canvas" ref={host} aria-hidden="true">
         <picture>
-          <source media="(max-width: 899px)" srcSet="/poster-small.webp" />
+          <source media="(max-width: 899px) and (orientation: portrait)" srcSet="/poster-small.webp" />
           <img src="/poster.webp" alt="" fetchPriority="high" />
         </picture>
       </div>
